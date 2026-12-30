@@ -3375,6 +3375,7 @@ body .fn-card .fn-row{background:rgba(0,0,0,.3)!important;border:1px solid rgba(
 
         <div class="flex items-center space-x-2">
           <!-- Super Admin Trigger Button (Visible only to Treasurer Joseph Mbithi or SuperAdmin) -->
+          <button id="announce-nav-btn" onclick="sendAnnouncement()" style="display:none" class="w-9 h-9 rounded-xl bg-[#03543d] border border-emerald-500/50 flex items-center justify-center text-yellow-300 text-sm" title="Send announcement"><i class="fa-solid fa-bullhorn"></i></button>
           <button id="alerts-nav-btn" onclick="enablePhoneAlerts()" class="w-9 h-9 rounded-xl bg-[#03543d] hover:bg-[#024330] border border-emerald-500/50 flex items-center justify-center text-yellow-300 text-sm transition shadow" title="Turn on phone alerts">
             <i id="alerts-nav-icon" class="fa-regular fa-bell"></i>
           </button>
@@ -10968,7 +10969,7 @@ Closing Prayer: </textarea>
     // ================= PHONE ALERTS (Firebase Cloud Messaging) + WHATSAPP =================
     // 1) Firebase console > Project settings > Cloud Messaging > Web Push certificates > Generate key pair.
     //    Paste the public key below. 2) Deploy functions/ (see SETUP.md). 3) Host firebase-messaging-sw.js next to this page.
-    const FCM_VAPID_KEY = "BEpbwms-CB1uScHlvGq9vGR5GOF60UK1KcySPY9aysMdu641RXpXhA_GNYcmM1D22Y-JwQksUFZcDUUQSTAqlZQ";
+    const FCM_VAPID_KEY = "BJcjOuxYK9_NO240UdnvV2vzIGIh_Vaamx8kkyUgw3L0kmbiSp2iufc8boPQXfVPV7sHa779ksU61-rtsA_vWZQ";
     let fcmMessaging = null;
 
     function alertsConfigured() { return FCM_VAPID_KEY && !FCM_VAPID_KEY.startsWith('PASTE'); }
@@ -11013,6 +11014,18 @@ Closing Prayer: </textarea>
         txId: tx.id, memberId: tx.memberId, memberName: tx.memberName, type: tx.type,
         amount: Number(tx.amount) || 0, createdAt: Date.now(), by: tx.recordedBy || ''
       }).catch(e => console.warn('notifyQueue write failed', e));
+    }
+
+    function canAnnounce() { return !!currentUser && !!(isTreasurer(currentUser) || isAdmin(currentUser)); }
+    setInterval(() => { const b = document.getElementById('announce-nav-btn'); if (b) b.style.display = canAnnounce() ? 'flex' : 'none'; }, 2000);
+    function sendAnnouncement() {
+      if (!canAnnounce()) return;
+      if (!cloudAvailable) { alert('No cloud connection. Try again when online.'); return; }
+      const message = (prompt('Announcement to all members:') || '').trim().slice(0, 300);
+      if (!message || !confirm('Send to all members?\n\n' + message)) return;
+      db.collection('notifyQueue').add({ type: 'Announcement', message, createdAt: Date.now(), by: currentUser.name })
+        .then(() => notify('Announcement queued. It should arrive within a few minutes.'))
+        .catch(e => alert('Could not send: ' + e.message));
     }
 
     // One-tap WhatsApp post: opens WhatsApp with the message ready; choose the Unity group and tap send.
