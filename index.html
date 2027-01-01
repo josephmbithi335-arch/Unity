@@ -9396,6 +9396,7 @@ Closing Prayer: </textarea>
       recordAudit("SAVINGS_WITHDRAWAL", `${currentUser.name} (${currentUser.role})`,
         `Withdrew KSh ${amount.toLocaleString()} from ${m.name}'s ${source} via ${method} (Ref: ${ref}). Reason: ${reason}. Balance ${balance.toLocaleString()} -> ${remaining.toLocaleString()}`);
       await saveToCloud("SAVINGS_WITHDRAWAL");
+      try { queueContributionAlert(tx); } catch (err) { console.warn('Alert queue failed', err); }
       renderAll();
       openReceiptModal(tx);
       notify(`KSh ${amount.toLocaleString()} withdrawn from ${m.name}'s ${source}.`);
@@ -10969,7 +10970,7 @@ Closing Prayer: </textarea>
     // ================= PHONE ALERTS (Firebase Cloud Messaging) + WHATSAPP =================
     // 1) Firebase console > Project settings > Cloud Messaging > Web Push certificates > Generate key pair.
     //    Paste the public key below. 2) Deploy functions/ (see SETUP.md). 3) Host firebase-messaging-sw.js next to this page.
-    const FCM_VAPID_KEY = "BJcjOuxYK9_NO240UdnvV2vzIGIh_Vaamx8kkyUgw3L0kmbiSp2iufc8boPQXfVPV7sHa779ksU61-rtsA_vWZQ";
+    const FCM_VAPID_KEY = "BEpbwms-CB1uScHlvGq9vGR5GOF60UK1KcySPY9aysMdu641RXpXhA_GNYcmM1D22Y-JwQksUFZcDUUQSTAqlZQ";
     let fcmMessaging = null;
 
     function alertsConfigured() { return FCM_VAPID_KEY && !FCM_VAPID_KEY.startsWith('PASTE'); }
@@ -11009,10 +11010,10 @@ Closing Prayer: </textarea>
 
     // Called when the Treasurer/admin records a contribution. A Cloud Function picks it up and sends the push + WhatsApp.
     function queueContributionAlert(tx) {
-      if (!cloudAvailable || !tx || !['Savings', 'Distributed Savings', 'Welfare'].includes(tx.type)) return;
+      if (!cloudAvailable || !tx || !['Savings', 'Distributed Savings', 'Welfare', 'Withdrawal'].includes(tx.type)) return;
       db.collection('notifyQueue').add({
         txId: tx.id, memberId: tx.memberId, memberName: tx.memberName, type: tx.type,
-        amount: Number(tx.amount) || 0, createdAt: Date.now(), by: tx.recordedBy || ''
+        amount: Number(tx.amount) || 0, date: tx.date || '', createdAt: Date.now(), by: tx.recordedBy || ''
       }).catch(e => console.warn('notifyQueue write failed', e));
     }
 
@@ -12867,6 +12868,27 @@ Closing Prayer: </textarea>
     if (!confirm('Remove ' + w.memberName + ' as Member of the Month for ' + monthName(month) + '?')) return;
     try { await del('motm', month); audit('MEMBER_OF_MONTH_REMOVED', w.memberName + ' ' + month); } catch (e) { alert(e.message || e); }
   };
+  /* After each month ends: keep the admin's choice, or pick the top Saturday saver, then alert every member */
+  async function autoMotm() {
+    try {
+      if (!currentUser || !admin() || !cloud() || !isDataLoaded) return;
+      const n = new Date(), d = new Date(n.getFullYear(), n.getMonth() - 1, 1);
+      const ym = d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0');
+      const top = monthStats(ym)[0], doc = ref('motm', ym);
+      await db.runTransaction(async t => {
+        const snap = await t.get(doc);
+        let w = snap.exists ? snap.data() : null;
+        if (w && w.announced) return;
+        if (!w) {
+          if (!top || !top.sats) return;
+          w = { kind: 'motm', id: ym, month: ym, memberId: top.m.id, memberName: top.m.name, reason: 'Top saver: ' + top.sats + ' Saturday(s), ' + kes(top.amt), by: 'Unity', ts: Date.now() };
+        }
+        t.set(doc, Object.assign({}, w, { announced: true }));
+        t.set(db.collection('notifyQueue').doc('motm_' + ym), { type: 'Announcement', message: (w.memberName + ' is Member of the Month for ' + monthName(ym) + '. ' + (w.reason || '')).slice(0, 300), by: 'Unity', createdAt: Date.now() });
+      });
+    } catch (e) { console.warn('Member of the Month', e); }
+  }
+  setInterval(autoMotm, 60000);
   function celebrateMotm() {
     const w = latestMotm(); if (!w || !currentUser) return;
     const k = 'fx_motm_seen_' + currentUser.id + '_' + w.month; let seen = null; try { seen = localStorage.getItem(k); } catch (e) {} if (seen) return;
@@ -15340,6 +15362,11 @@ Closing Prayer: </textarea>
       const n={approved:Object.assign({},APPR.approved),declined:Object.assign({},APPR.declined)};
       delete n.approved[key];delete n.declined[key];n[yes?'approved':'declined'][key]=rec;setAppr(n);
       try{recordAudit(yes?'TROPHY_APPROVED':'TROPHY_DECLINED',currentUser.name+' ('+currentUser.role+')',CHD[it.k][0]+' for '+it.w.name+' ('+it.w.label+')');saveToCloud('FEATURE_AUDIT')}catch(e){}
+      if(yes){
+        let total='';try{total=' Total points: '+memberPoints(members.find(m=>m.id===it.w.id)).total+'.'}catch(e){console.warn('Trophy points',e)}
+        db.collection('notifyQueue').add({type:'Announcement',message:(it.w.name+' won '+CHD[it.k][0]+' ('+it.w.label+'): '+winText(it.k,it.w)+'.'+total).slice(0,300),by:currentUser.name,createdAt:Date.now()})
+          .catch(e=>{console.warn('Trophy alert',e);alert('The trophy was approved, but the phone alert was not sent.')});
+      }
       renderCabinet();tcaSchedule(1500);
     }catch(err){alert('This was NOT saved.\n\nReason: '+(err&&(err.code||err.message)||err))}
   }
@@ -17363,7 +17390,7 @@ input:focus, select:focus, textarea:focus{ border-color:var(--u-emerald) !import
         const text = (prompt('Write your announcement (up to 300 characters)') || '').trim().slice(0, 300);
         if (!text || !confirm('Send to all members?\n\n' + text)) return;
         try {
-          await db.collection('chama').doc('announce_' + Date.now()).set({ kind: 'announce', text: text, by: currentUser.name, createdAt: Date.now() });
+          await db.collection('notifyQueue').add({ type: 'Announcement', message: text, by: currentUser.name, createdAt: Date.now() });
           notify('Announcement queued. Phones get it within about 5 minutes.');
         } catch (e) { alert('The announcement was not sent. Check your internet and try again.'); }
       };
